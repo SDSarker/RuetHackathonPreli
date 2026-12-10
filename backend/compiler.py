@@ -16,7 +16,20 @@ from .prompt import SYSTEM_PROMPT
 
 log = logging.getLogger("nightwatch")
 
-MODEL = os.environ.get("NW_MODEL", "claude-opus-5-5")
+def _load_dotenv():
+    """Local runs: read KEY=VALUE lines from .env (never committed)."""
+    f = Path(__file__).parent.parent / ".env"
+    if f.exists():
+        for line in f.read_text().splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip())
+
+
+_load_dotenv()
+
+PROVIDER = os.environ.get("NW_PROVIDER") or ("gemini" if os.environ.get("GEMINI_API_KEY") else "anthropic")
+MODEL = os.environ.get("NW_MODEL") or ("gemini-3.5-flash" if PROVIDER == "gemini" else "claude-opus-5-5")
 EFFORT = os.environ.get("NW_EFFORT", "low")
 BUDGET_S = float(os.environ.get("NW_COMPILE_BUDGET_S", "6.5"))
 CACHE_FILE = Path(os.environ.get("NW_CACHE_FILE", Path(__file__).parent / "rule_cache.json"))
@@ -129,7 +142,40 @@ def _get_client():
     return _client
 
 
+_http = None
+
+
+async def _gemini_text(text: str, timeout: float) -> str:
+    import httpx
+    global _http
+    if _http is None:
+        _http = httpx.AsyncClient()
+    gen = {"temperature": 0, "responseMimeType": "application/json", "maxOutputTokens": 4000}
+    if EFFORT and EFFORT != "none":
+        gen["thinkingConfig"] = {"thinkingLevel": EFFORT}
+    r = await _http.post(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent",
+        headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]},
+        json={"systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+              "contents": [{"role": "user", "parts": [{"text": "Text: " + json.dumps(text, ensure_ascii=False) + "\nOutput:"}]}],
+              "generationConfig": gen},
+        timeout=timeout,
+    )
+    if r.status_code != 200:
+        raise CompileError(f"gemini HTTP {r.status_code}: {r.text[:300]}")
+    data = r.json()
+    parts = data["candidates"][0]["content"]["parts"]
+    return "".join(p.get("text", "") for p in parts if not p.get("thought"))
+
+
 async def _llm_compile(text: str, timeout: float) -> dict:
+    if PROVIDER == "gemini":
+        rule = _extract_json(await _gemini_text(text, timeout))
+        rule.setdefault("freeze", False)
+        if rule.get("decision") != "DECLINE":
+            rule["freeze"] = False
+        _check_rule(rule)
+        return rule
     client = _get_client()
     resp = await client.with_options(timeout=timeout).messages.create(
         model=MODEL,

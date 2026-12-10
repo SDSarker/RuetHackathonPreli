@@ -12,7 +12,7 @@ Submission for the **Byte City AI Hackathon** (RUET CSE Fest 2K27), Mission 01: 
 | Ordering | `backend/session.py` | Per-night buffer keyed by `seq`. Processes strictly in seq order; waits `gap_timeout_ms` for a missing seq, then gives it up (late copy → `409 STALE_SEQ`). Duplicates get the stored first answer; a changed payload → `409 PAYLOAD_MISMATCH` |
 | Ledger + pipeline | `backend/session.py` | Problem Statement §10.2 steps 1–7: money in, frozen, funds, rules, hold capacity per Dhaka hour, freeze, apply. Analyst verdicts release/capture holds and mark fraud payees |
 | Facts & features | `backend/features.py` | Every keyword of the table: event fields, built-ins, ~45 history features (window `[t−W, t]`, key, include-current rules) and the condition evaluator (missing → false, strict types, NFC + lower-case `contains_any`) |
-| Rule compiler | `backend/compiler.py`, `backend/prompt.py` | Each spoken rule → exact JSON rule via Claude (`claude-opus-5-5`), rules compiled in parallel, cached by text, validated; failure → `422 COMPILATION_FAILED` |
+| Rule compiler | `backend/compiler.py`, `backend/prompt.py` | Each spoken rule → exact JSON rule via Gemini (`gemini-3.5-flash`, Claude also supported), rules compiled in parallel, cached by text, validated; failure → `422 COMPILATION_FAILED` |
 
 Concurrency: one process, asyncio; each night's events are applied one at a time in seq order, so a rush of ~30 requests can never overdraw an account. **Run with one worker** (state is in memory).
 
@@ -29,16 +29,20 @@ When several rules match (earlier ones with "keep checking the rest"), the final
 - **Language:** Python 3.12
 - **Framework:** FastAPI + Uvicorn
 - **Database:** none (in-memory state per night)
-- **Rule compiler:** Claude API (`anthropic` SDK), model `claude-opus-5-5`
+- **Rule compiler:** Gemini API (`gemini-3.5-flash`, REST via HTTPX); Claude API optional
 - **Hosting:** Railway (`Procfile`, single worker)
 
 ### Environment variables
 
 | Name | Default | Meaning |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | required | Key for the rule compiler |
-| `NW_MODEL` | `claude-opus-5-5` | Model used to compile rules |
-| `NW_EFFORT` | `low` | Effort for compiling (lower is faster) |
+| `GEMINI_API_KEY` | required | Key for the rule compiler (Gemini) |
+| `NW_PROVIDER` | `gemini` if `GEMINI_API_KEY` is set, else `anthropic` | Which LLM compiles rules |
+| `NW_MODEL` | `gemini-3.5-flash` | Model used to compile rules |
+| `NW_EFFORT` | `low` | Thinking level for compiling (lower is faster) |
+| `ANTHROPIC_API_KEY` | – | Only if `NW_PROVIDER=anthropic` |
+
+Locally, put `GEMINI_API_KEY=...` in `.env` (gitignored); it is loaded at startup.
 | `NW_COMPILE_BUDGET_S` | `6.5` | Time budget for compiling one ruleset (the grader's limit is 8 s) |
 
 ## Setup & Run Locally
@@ -63,12 +67,13 @@ The API is then available at `http://localhost:8000` and interactive docs at `ht
 pytest                                   # Night 0 replay + edge cases (no network)
 python -m tests.replay BYTECITY_AIHackathon_RUET_CSEFEST_2K27/problem_set/Night_Watch_Night_0.json            # in-process
 python -m tests.replay BYTECITY_AIHackathon_RUET_CSEFEST_2K27/problem_set/Night_Watch_Night_0.json https://<your-url>   # deployed
-python -m tests.compile_check            # live LLM compile accuracy + latency (needs ANTHROPIC_API_KEY)
+python -m tests.compile_check            # live LLM compile accuracy + latency (needs GEMINI_API_KEY)
 ```
 
 ## AI Tools Used
 
 - **Claude Code** (Anthropic, Claude Opus 5.5): used as an AI coding assistant for implementation, tests and documentation. All team members have reviewed and can explain the submitted code.
+- **Gemini API** (`gemini-3.5-flash`): used at runtime to translate the desk's English rules into the exact rule language.
 
 ## Credits
 
@@ -77,7 +82,7 @@ Open-source libraries used:
 - [FastAPI](https://fastapi.tiangolo.com/) (MIT)
 - [Uvicorn](https://www.uvicorn.org/) (BSD-3-Clause)
 - [Pydantic](https://docs.pydantic.dev/) (MIT)
-- [Anthropic Python SDK](https://github.com/anthropics/anthropic-sdk-python) (MIT) + Claude API (rule compilation)
+- Google Gemini API (rule compilation); [Anthropic Python SDK](https://github.com/anthropics/anthropic-sdk-python) (MIT) as an optional provider
 - [HTTPX](https://www.python-httpx.org/) (BSD-3-Clause), [pytest](https://pytest.org/) (MIT), [pytest-asyncio](https://github.com/pytest-dev/pytest-asyncio) (Apache-2.0)
 
 ## Team
