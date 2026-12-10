@@ -61,6 +61,7 @@ class _Ctx:
         self.quotes = quotes
         self.lists: list = []
         self.allow_unknown = False
+        self.not_busy: set = set()
 
 
 _BARE = r"(?:§q\d+§|-?\d+(?:-\d+)?\+?|true|false|null|npsb|beftn|rtgs|internal|online|pos|fraud|legit|student|salaried|business|elderly|general|expat_family|[a-z]+_[a-z_]+)"
@@ -258,6 +259,8 @@ def _feature(subj: str, unit_txt: str):
     # whose events are counted: "the account ..." and "the customer ..." are different keys
     owner_txt = re.sub(r"payee(?:'s)? accounts?|receiving accounts?|different accounts|destination accounts?|"
                        r"(?:to|for) (?:this|the same|that) account", " ", subj)
+    card_owner = bool(re.search(r"(?:same|this|that) card\b(?! payments?)|the card's|"
+                                r"(?:on|from|of|by) the card\b(?! payments?)", subj))
     acct_owner = bool(re.search(r"\baccount(?:'s)?\b", owner_txt))
     cust_owner = bool(re.search(r"\bcustomer(?:'s)?\b", owner_txt))
 
@@ -282,6 +285,8 @@ def _feature(subj: str, unit_txt: str):
         if spec.key == "payee" and not payee_key:
             continue
         if spec.key == "card" and not card_key:
+            continue
+        if spec.key != "card" and card_owner:
             continue
         if spec.key == "customer" and acct_owner and not cust_owner:
             continue
@@ -331,6 +336,12 @@ def _feature(subj: str, unit_txt: str):
 
 # ------------------------------------------------------------------ built-ins & event fields
 FIELD_PATTERNS = [
+    # specific fields first: the generic device / payee / beneficiary patterns come later
+    (r"old device", "event.old_device_id"),
+    (r"new device(?:'s)? (?:id|identifier)|identifier of the new device|id of the new device", "event.new_device_id"),
+    (r"(?:saved payee|beneficiary)(?:'s)? account|account (?:id |number )?of the (?:saved payee|beneficiary)", "event.beneficiary.account_id"),
+    (r"(?:saved payee|beneficiary)(?:'s)? bank|bank of the (?:saved payee|beneficiary)", "event.beneficiary.bank"),
+    (r"(?:saved payee|beneficiary)(?:'s)? name|name of the (?:saved payee|beneficiary)", "event.beneficiary.name"),
     (r"available balance|\bbalance\b|could still spend|can still spend", "account.balance"),
     (r"\bhour\b|o'clock", "txn.hour"),
     (r"per ?cent|percentage|% of", "txn.amount_pct_of_monthly_avg"),
@@ -488,6 +499,19 @@ def _parse(s: str, ctx: _Ctx, depth=0):
         return None
     m = re.match(r"^(?:it is|it's) not the case that\s+(.*)$", s)
     if m:
+        # Without a grouping word right after it ("both", "either", "any/all of", "N things")
+        # the not covers only the next condition: "not A, and B" is all(not A, B).
+        grouped = re.match(r"^(?:both|either|all|any|each|at least one|one of|"
+                           r"(?:two|three|four|five|six|\d+) things)\b", m.group(1))
+        if not grouped and s not in ctx.not_busy:
+            ctx.not_busy.add(s)
+            try:
+                for joiner, key in (("and", "all"), ("or", "any")):
+                    parts = _split(s, ctx, depth, None, joiner=joiner)
+                    if parts and len(parts) >= 2:
+                        return {key: parts}
+            finally:
+                ctx.not_busy.discard(s)
         c = _parse(m.group(1), ctx, depth + 1)
         return {"not": c} if c is not None else None
     if re.match(r"^(?:all|each) of an empty list of conditions", s):

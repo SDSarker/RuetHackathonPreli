@@ -155,3 +155,21 @@ def test_semantic_guard_leaves_unrecognised_inclusion_wording_alone():
     # mixed inclusion/exclusion: the guard does not guess
     mixed = text + ' Also "not counting this one" in a memo.'
     assert compiler._semantic_fix(mixed, rule) == rule
+
+
+def test_parser_not_scope_and_specific_fields():
+    P = compiler._parse_fallback
+    r = P('If it is not the case that the merchant\'s country is one of these: "BD", and the card was used '
+          'online, hold it for the analysts as card testing and keep checking the rest.')
+    assert r["when"] == {"all": [{"not": {"fact": "event.merchant.country", "op": "in", "value": ["BD"]}},
+                                 {"fact": "event.entry_mode", "op": "eq", "value": "ONLINE"}]}
+    r = P("If it is not the case that both the amount is more than 100 and the rail is RTGS, decline it as "
+          "mule activity and keep checking the rest.")
+    assert "not" in r["when"] and "all" in r["when"]["not"]
+    tail = ", hold it for the analysts as an account takeover and keep checking the rest."
+    assert P("If the old device identifier is missing or null" + tail)["when"]["fact"] == "event.old_device_id"
+    assert P("If the new device identifier is missing or null" + tail)["when"]["fact"] == "event.new_device_id"
+    assert P("If the saved payee's account is missing or null" + tail)["when"]["fact"] == "event.beneficiary.account_id"
+    assert P('If the bank of the beneficiary is "X"' + tail)["when"]["fact"] == "event.beneficiary.bank"
+    r = P("If the same card had 2 or more failed logins in the 30 minutes before this one" + tail)
+    assert not r["when"]["fact"].startswith("f.")
