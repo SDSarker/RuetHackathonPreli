@@ -48,6 +48,7 @@ class Session:
         self.responses = {}      # seq -> (status, body, key)
         self.arrived = asyncio.Event()
         self.pump_task = None
+        self.arrival = {}        # seq -> time.monotonic() it was put in pending
         self.compiles = {}       # seq -> task compiling that event's ruleset, started on arrival
         self.last_seen = time.monotonic()
         self.forget_scheduled = False
@@ -76,6 +77,7 @@ class Session:
                 compile_ruleset(rules, deadline=time.monotonic() + BUDGET_S))
         fut = asyncio.get_running_loop().create_future()
         self.pending[seq] = (ev, key, fut)
+        self.arrival[seq] = time.monotonic()
         self.arrived.set()
         if self.pump_task is None or self.pump_task.done():
             self.pump_task = asyncio.create_task(self._pump())
@@ -93,15 +95,20 @@ class Session:
                     st, body = 200, dict(ACK)
                 self.responses[seq] = (st, body, key)
                 del self.pending[seq]
+                self.arrival.pop(seq, None)
                 self.next_seq = seq + 1
                 if not fut.done():
                     fut.set_result((st, body))
                 continue
             if not self.pending:
                 return
-            # gap: wait for the missing seq, at most gap_timeout
+            # gap: wait for the missing seq, at most gap_timeout counted from when we first
+            # knew it was missing (the earliest arrival of a later event still waiting).
+            # Gaps known at the same moment therefore run out together instead of adding up.
+            known = min(self.arrival.get(s, time.monotonic()) for s in self.pending)
+            left = known + self.gap_s - time.monotonic()
             try:
-                await asyncio.wait_for(self._wait_for(seq), timeout=self.gap_s)
+                await asyncio.wait_for(self._wait_for(seq), timeout=max(0.0, left))
             except asyncio.TimeoutError:
                 if self.next_seq == seq and seq not in self.pending and self.pending:
                     lo = min(self.pending)

@@ -43,6 +43,10 @@ def _err(status, code):
     return JSONResponse(status_code=status, content={"error": code})
 
 
+def _reject_constant(name):
+    raise ValueError(f"not JSON: {name}")
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok"}
@@ -52,7 +56,7 @@ async def health():
 async def decide(request: Request):
     raw = await request.body()
     try:
-        body = json.loads(raw)
+        body = json.loads(raw, parse_constant=_reject_constant)  # NaN/Infinity are not JSON
     except Exception:
         return _err(400, "MALFORMED_JSON")
     if not isinstance(body, dict):

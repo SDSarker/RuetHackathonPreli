@@ -255,6 +255,11 @@ def _feature(subj: str, unit_txt: str):
     small = bool(re.search(r"\b100\b", subj))
     new_payee = bool(re.search(r"never paid|not paid before|new payees?|first[- ]time", subj))
     inc = bool(INC_RE.search(subj)) and not EXC_RE.search(subj)
+    # whose events are counted: "the account ..." and "the customer ..." are different keys
+    owner_txt = re.sub(r"payee(?:'s)? accounts?|receiving accounts?|different accounts|destination accounts?|"
+                       r"(?:to|for) (?:this|the same|that) account", " ", subj)
+    acct_owner = bool(re.search(r"\baccount(?:'s)?\b", owner_txt))
+    cust_owner = bool(re.search(r"\bcustomer(?:'s)?\b", owner_txt))
 
     def filt_name(spec):
         f = spec.filt
@@ -277,6 +282,10 @@ def _feature(subj: str, unit_txt: str):
         if spec.key == "payee" and not payee_key:
             continue
         if spec.key == "card" and not card_key:
+            continue
+        if spec.key == "customer" and acct_owner and not cust_owner:
+            continue
+        if spec.key == "account" and cust_owner and not acct_owner:
             continue
         if fn == "_failed" and not failed:
             continue
@@ -584,6 +593,8 @@ def parse_rule(text: str) -> dict | None:
     low = TR_MFS.sub(" §trmfs§ ", low)
     low = TR_LOGIN.sub(" §trlogin§ ", low)
     low = re.sub(r"\s+or\s+(more|less|fewer|older)\b", r" or\1", low)
+    low = re.sub(r",\s+(?=(?:not |without )?(?:counting|including) (?:this|the current)\b|excluding (?:this|the current)\b)",
+                 " ", low)
     low = re.sub(r"\s+", " ", low)
     ctx = _Ctx(quotes)
     low = _protect_lists(low, ctx)

@@ -206,40 +206,94 @@ async def compile_text(text: str, deadline: float) -> dict:
     fut = asyncio.get_running_loop().create_future()
     _inflight[text] = fut
     try:
-        last = None
-        if not _llm_configured():
-            rule = _parse_fallback(text)
-            if rule is not None:
-                _cache[text] = rule
-                fut.set_result(rule)
-                return rule
-        for attempt in range(2):
-            remaining = deadline - time.monotonic()
-            if remaining < 0.8:
-                break
-            try:
-                rule = await _llm_compile(text, remaining)
-                _cache[text] = rule
-                _save_cache()
-                fut.set_result(rule)
-                return rule
-            except Exception as e:  # retry once if time allows
-                last = e
-                log.warning("compile attempt %d failed: %r", attempt + 1, e)
-        # Fallback: deterministic parser of the desk's conventions (Rule Language 1.7),
-        # used when the LLM is unavailable, slow or returns an invalid rule.
-        rule = _parse_fallback(text)
-        if rule is not None:
-            log.warning("LLM compile failed (%r); using deterministic parser", last)
-            _cache[text] = rule
-            fut.set_result(rule)
-            return rule
-        err = CompileError(f"could not compile: {last!r}")
+        rule = await _compile_uncached(text, deadline)
+        _cache[text] = rule
+        fut.set_result(rule)
+        return rule
+    except Exception as e:
+        err = e if isinstance(e, CompileError) else CompileError(f"could not compile: {e!r}")
         fut.set_exception(err)
         fut.exception()  # mark retrieved
         raise err
     finally:
         _inflight.pop(text, None)
+
+
+async def _compile_uncached(text: str, deadline: float) -> dict:
+    # The deterministic parser runs in a thread, at the same time as the LLM: it can take
+    # a second or two on a long rule, must not block other nights' requests, and must not
+    # add its time after an LLM that used the whole budget.
+    parsed = asyncio.ensure_future(asyncio.to_thread(_parse_fallback, text))
+    if not _llm_configured():
+        rule = await asyncio.wait_for(parsed, timeout=max(0.05, deadline - time.monotonic()))
+        if rule is None:
+            raise CompileError("parser could not read the rule")
+        return rule
+    last = None
+    for attempt in range(2):
+        remaining = deadline - time.monotonic()
+        if remaining < 0.8:
+            break
+        try:
+            rule = await _llm_compile(text, remaining)
+            rule = _semantic_fix(text, rule)
+            _save_cache_later(text, rule)
+            parsed.cancel()
+            return rule
+        except Exception as e:  # retry once if time allows
+            last = e
+            log.warning("compile attempt %d failed: %r", attempt + 1, e)
+    # Fallback: the parser of the desk's conventions (Rule Language 1.7)
+    try:
+        rule = await asyncio.wait_for(asyncio.shield(parsed), timeout=max(0.05, deadline - time.monotonic()))
+    except asyncio.TimeoutError:
+        rule = None
+    if rule is not None:
+        log.warning("LLM compile failed (%r); using deterministic parser", last)
+        return rule
+    raise CompileError(f"could not compile: {last!r}")
+
+
+def _save_cache_later(text, rule):
+    _cache[text] = rule
+    try:
+        _save_cache()
+    except Exception:
+        log.exception("cache save failed")
+
+
+# "counting this one" decides which feature a phrase means (Rule Language 1.6): a rule whose
+# text never says the current event counts cannot read a feature that counts it.
+from .nlparse.parser import INC_RE as _INC_RE, EXC_RE as _EXC_RE  # noqa: E402
+
+
+def _says_current_counts(text: str) -> bool:
+    t = text.lower().replace("’", "'")
+    t = _EXC_RE.sub(" ", t)
+    return bool(_INC_RE.search(t))
+
+
+def _semantic_fix(text: str, rule: dict) -> dict:
+    from .features import FEATURES
+    if _says_current_counts(text):
+        return rule
+
+    def fix(c):
+        if not isinstance(c, dict):
+            return c
+        for k in ("all", "any"):
+            if k in c:
+                return {k: [fix(x) for x in c[k]]}
+        if "not" in c:
+            return {"not": fix(c["not"])}
+        f = c.get("fact", "")
+        spec = FEATURES.get(f)
+        if spec is not None and spec.inc:
+            log.warning("LLM used %s (counts this event) but the text never says so; reading it as missing", f)
+            return dict(c, fact="unknown." + f[2:] + "_without_current")
+        return c
+
+    return dict(rule, when=fix(rule["when"]))
 
 
 def _llm_configured() -> bool:

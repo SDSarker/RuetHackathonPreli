@@ -77,3 +77,69 @@ async def test_fallback_undefined_feature_end_to_end(monkeypatch):
         r = await c.post("/decide", json=_card("RV-2", 2, 20000))
         body = r.json()
         assert body["decision"] == "HOLD" and body["matched_rules"] == ["R-2"]
+
+
+async def test_many_lost_seqs_do_not_add_up_their_gap_waits():
+    import asyncio, time
+    async with _client() as c:
+        assert (await c.post("/decide", json=_start("RV-GAP", _rs()))).status_code == 200
+        login = lambda q: {"session_id": "RV-GAP", "seq": q, "type": "LOGIN", "ts": ts(60 * q),
+                           "received_at": ts(60 * q), "customer": CUST, "device_id": "D-1",
+                           "geo": "Dhaka", "success": True}
+        t0 = time.monotonic()
+
+        async def send(q):
+            r = await c.post("/decide", json=login(q))
+            return q, r.status_code, time.monotonic() - t0
+
+        res = await asyncio.gather(*(send(q) for q in (3, 5, 7, 9, 11, 13)))
+        assert all(st == 200 for _, st, _ in res)
+        assert max(t for _, _, t in res) < 2.5, res      # was ~9 s: 1.5 s per gap
+        # a late copy of a given-up seq is stale
+        assert (await c.post("/decide", json=login(4))).status_code == 409
+
+
+async def test_nan_and_infinity_are_malformed_json():
+    async with _client() as c:
+        for lit in ("NaN", "Infinity", "-Infinity"):
+            raw = '{"session_id":"RV-NAN","seq":1,"type":"SESSION_END","ts":"2026-12-10T22:00:00+06:00",' \
+                  '"received_at":"2026-12-10T22:00:00+06:00","ignored":' + lit + '}'
+            r = await c.post("/decide", content=raw, headers={"content-type": "application/json"})
+            assert r.status_code == 400 and r.json() == {"error": "MALFORMED_JSON"}
+
+
+def test_llm_feature_counting_current_needs_the_text_to_say_so():
+    rule = {"when": {"fact": "f.card_max_120m", "op": "gte", "value": 10000}, "decision": "DECLINE",
+            "reason": "CARD_TESTING", "freeze": False, "stop": True}
+    excl = ("If the largest card payment on the same card in the 120 minutes before this one, not counting "
+            "this one, is 10000 Taka or more, decline it as card testing and don't check any further rules.")
+    incl = excl.replace("not counting this one", "counting this one")
+    assert not compiler._semantic_fix(excl, rule)["when"]["fact"].startswith("f.")
+    assert compiler._semantic_fix(incl, rule)["when"]["fact"] == "f.card_max_120m"
+
+
+def test_parser_key_account_vs_customer_and_counting_clause():
+    acct = compiler._parse_fallback("If the account made 2 or more MFS cash-outs in the 60 minutes before this "
+                                    "one, decline it as mule activity and don't check any further rules.")
+    cust = compiler._parse_fallback("If the customer made 2 or more MFS cash-outs in the 60 minutes before this "
+                                    "one, decline it as mule activity and don't check any further rules.")
+    assert acct["when"]["fact"] != "f.cash_count_60m" and cust["when"]["fact"] == "f.cash_count_60m"
+    from tests.load import RICH
+    for rid, _, text, want in RICH:
+        assert compiler._parse_fallback(text)["when"] == want["when"], rid
+
+
+async def test_compile_budget_holds_when_llm_uses_it_all(monkeypatch):
+    import asyncio, time
+    from tests.load import RICH
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+
+    async def slow(text, timeout):
+        await asyncio.sleep(timeout)
+        raise TimeoutError("llm too slow")
+
+    monkeypatch.setattr(compiler, "_llm_compile", slow)
+    text = next(t for rid, _, t, _ in RICH if rid == "R-OBS-B")      # the slowest rule to parse
+    t0 = time.monotonic()
+    rule = await compiler._compile_uncached(text, time.monotonic() + compiler.BUDGET_S)
+    assert rule is not None and time.monotonic() - t0 < compiler.BUDGET_S + 0.3
