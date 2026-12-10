@@ -219,39 +219,76 @@ async def compile_text(text: str, deadline: float) -> dict:
         _inflight.pop(text, None)
 
 
-async def _compile_uncached(text: str, deadline: float) -> dict:
-    # The deterministic parser runs in a thread, at the same time as the LLM: it can take
-    # a second or two on a long rule, must not block other nights' requests, and must not
-    # add its time after an LLM that used the whole budget.
-    parsed = asyncio.ensure_future(asyncio.to_thread(_parse_fallback, text))
-    if not _llm_configured():
-        rule = await asyncio.wait_for(parsed, timeout=max(0.05, deadline - time.monotonic()))
-        if rule is None:
-            raise CompileError("parser could not read the rule")
-        return rule
+PARSE_RESERVE_S = 2.0     # time kept for the parser fallback at the end of the budget
+_pool = None
+
+
+def _parser_pool():
+    # The parser is CPU-heavy (up to ~2 s on a long rule). In a thread it would hold the GIL
+    # and starve the event loop, delaying other requests; a separate process does not.
+    global _pool
+    if _pool is None:
+        import concurrent.futures, multiprocessing
+        _pool = concurrent.futures.ProcessPoolExecutor(
+            max_workers=2, mp_context=multiprocessing.get_context("spawn"))
+    return _pool
+
+
+def _start_parse(text):
+    return asyncio.get_running_loop().run_in_executor(_parser_pool(), _parse_fallback, text)
+
+
+async def _await_parse(fut, deadline):
+    try:
+        return await asyncio.wait_for(asyncio.shield(fut), timeout=max(0.05, deadline - time.monotonic()))
+    except Exception:
+        return None
+
+
+async def _llm_attempts(text: str, deadline: float) -> dict:
     last = None
     for attempt in range(2):
         remaining = deadline - time.monotonic()
         if remaining < 0.8:
             break
         try:
-            rule = await _llm_compile(text, remaining)
-            rule = _semantic_fix(text, rule)
-            _save_cache_later(text, rule)
-            parsed.cancel()
-            return rule
+            return _semantic_fix(text, await _llm_compile(text, remaining))
         except Exception as e:  # retry once if time allows
             last = e
             log.warning("compile attempt %d failed: %r", attempt + 1, e)
-    # Fallback: the parser of the desk's conventions (Rule Language 1.7)
-    try:
-        rule = await asyncio.wait_for(asyncio.shield(parsed), timeout=max(0.05, deadline - time.monotonic()))
-    except asyncio.TimeoutError:
-        rule = None
-    if rule is not None:
-        log.warning("LLM compile failed (%r); using deterministic parser", last)
+    raise CompileError(f"LLM could not compile: {last!r}")
+
+
+async def _compile_uncached(text: str, deadline: float) -> dict:
+    if not _llm_configured():
+        rule = await _await_parse(_start_parse(text), deadline)
+        if rule is None:
+            raise CompileError("parser could not read the rule")
         return rule
-    raise CompileError(f"could not compile: {last!r}")
+    llm = asyncio.ensure_future(_llm_attempts(text, deadline))
+    # Normal case: the LLM answers well before the end of the budget; the parser never runs.
+    done, _ = await asyncio.wait({llm}, timeout=max(0.0, deadline - PARSE_RESERVE_S - time.monotonic()))
+    if llm in done and llm.exception() is None:
+        rule = llm.result()
+        _save_cache_later(text, rule)
+        return rule
+    # The LLM failed or is slow: start the parser (Rule Language 1.7 conventions) and take
+    # whichever good answer comes first, the LLM's preferred, all within the budget.
+    parse = _start_parse(text)
+    if not llm.done():
+        done, _ = await asyncio.wait({llm}, timeout=max(0.0, deadline - time.monotonic()))
+    if llm.done() and llm.exception() is None:
+        rule = llm.result()
+        _save_cache_later(text, rule)
+        return rule
+    if not llm.done():
+        llm.cancel()
+    err = llm.exception() if llm.done() and not llm.cancelled() else None
+    rule = await _await_parse(parse, deadline + 0.5)
+    if rule is not None:
+        log.warning("LLM compile failed or too slow (%r); using deterministic parser", err)
+        return rule
+    raise CompileError(f"could not compile: {err!r}")
 
 
 def _save_cache_later(text, rule):
