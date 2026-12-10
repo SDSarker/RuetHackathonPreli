@@ -70,6 +70,27 @@ python -m tests.replay BYTECITY_AIHackathon_RUET_CSEFEST_2K27/problem_set/Night_
 python -m tests.compile_check            # live LLM compile accuracy + latency (needs GEMINI_API_KEY)
 ```
 
+### Synthetic nights (our own test cases)
+
+Beyond Night 0, we wrote three more nights in the exact Night 0 file format (`tests/nights/`).
+Their expected answers were derived by hand from the Problem Statement and Rule Language, not by
+running this service, so they check the engine independently. `pytest` replays all of them
+(`tests/test_nights.py`); without `GEMINI_API_KEY` this also exercises the deterministic parser fallback.
+
+| Night | What it covers |
+|---|---|
+| `T-01-ledger` | holds, hold capacity per hour, FRAUD verdict (twice), confirmed-fraud payee, freeze, money in, frozen account, INTERNAL transfer with insufficient funds |
+| `T-02-ordering` | out-of-order wave, duplicate (same answer), PAYLOAD_MISMATCH, lost seq then STALE_SEQ, every validation error code |
+| `T-03-rules-update` | windowed features, RULES_UPDATE mid-night, priority order, `stop`, multiple matching rules |
+
+```bash
+python tests/nights/generate.py          # regenerate the night files
+python -m tests.replay tests/nights/T-02-ordering.json https://<your-url>
+```
+
+A Postman collection built from every night file, with a test on each graded field, is in
+`postman/NightWatch.postman_collection.json` (rebuild with `python tests/make_postman.py`).
+
 ### Load test
 
 `tests/load.py` plays many synthetic nights at once, delivered like the grader does (out-of-order
