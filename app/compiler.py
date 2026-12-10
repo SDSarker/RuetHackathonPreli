@@ -14,13 +14,24 @@ from app.features import KEYWORDS
 
 log = logging.getLogger("compiler")
 
-MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 CACHE_FILE = Path(os.getenv("RULE_CACHE_FILE", "rule_cache.json"))
 
 DECISIONS = {"APPROVE", "HOLD", "DECLINE"}
 REASONS = {"ACCOUNT_TAKEOVER", "MULE_ACTIVITY", "SOCIAL_ENGINEERING_SCAM",
            "CARD_TESTING", "DORMANT_REACTIVATION", "NONE"}
 OPS = {"eq", "neq", "gt", "gte", "lt", "lte", "in", "not_in", "contains_any", "is_missing"}
+EVENT_FIELDS = {"event." + f for f in (
+    "type amount account_id customer.id customer.segment customer.age_band customer.account_age_days "
+    "customer.last_active_days customer.avg_monthly_out customer.home_geo geo device_id rail memo "
+    "counterparty.account_id counterparty.bank counterparty.name counterparty.first_seen agent_id card_id "
+    "merchant.id merchant.category merchant.country entry_mode biller_category source source_country success "
+    "old_device_id new_device_id method beneficiary.account_id beneficiary.bank beneficiary.name ref_seq verdict "
+    "session_id seq ts received_at").split()}
+
+# Accurate model raced against a fast one: use accurate if it answers within ACCURATE_WAIT seconds.
+ACCURATE = (os.getenv("GEMINI_MODEL", "gemini-3.8-flash"), os.getenv("GEMINI_THINKING", "low"))
+FAST = (os.getenv("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite"), os.getenv("GEMINI_FAST_THINKING", "minimal"))
+ACCURATE_WAIT = float(os.getenv("ACCURATE_WAIT", "5.0"))
 
 SYSTEM_PROMPT = r"""
 You translate ONE fraud rule, spoken in English by a bank's risk desk, into an exact JSON rule.
@@ -155,8 +166,14 @@ def _check_cond(c, depth=0):
     fact, op = c.get("fact"), c.get("op")
     if not isinstance(fact, str) or op not in OPS:
         raise CompileError(f"bad leaf {c}")
-    if not (fact.startswith("event.") or fact in KEYWORDS):
-        fact = "undefined." + fact  # anything outside the table reads as missing
+    if fact.startswith("event."):
+        if fact not in EVENT_FIELDS:
+            fact = "undefined." + fact
+    elif fact not in KEYWORDS:
+        if "event." + fact in EVENT_FIELDS:
+            fact = "event." + fact  # model forgot the prefix
+        else:
+            fact = "undefined." + fact  # anything outside the table reads as missing
     return {"fact": fact, "op": op, "value": _normalize_value(c.get("value"))}
 
 
@@ -204,25 +221,60 @@ class RuleCompiler:
         except Exception:
             pass
 
-    async def _call_llm(self, text: str) -> dict:
+    async def _call_llm(self, text: str, model: str, thinking: str) -> dict:
         from google.genai import types
 
         client = self._get_client()
+        cfg = dict(system_instruction=SYSTEM_PROMPT, temperature=0,
+                   response_mime_type="application/json")
+        if thinking.isdigit():
+            cfg["thinking_config"] = types.ThinkingConfig(thinking_budget=int(thinking))
+        elif thinking:
+            cfg["thinking_config"] = types.ThinkingConfig(thinking_level=thinking)
         resp = await client.aio.models.generate_content(
-            model=MODEL,
+            model=model,
             contents=f"Text: {json.dumps(text, ensure_ascii=False)}\nOutput:",
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
-                temperature=0,
-                response_mime_type="application/json",
-                thinking_config=types.ThinkingConfig(thinking_budget=int(os.getenv("GEMINI_THINKING", "512"))),
-            ),
+            config=types.GenerateContentConfig(**cfg),
         )
         raw = resp.text or ""
         m = re.search(r"\{.*\}", raw, re.S)
         if not m:
             raise CompileError("no json")
         return check_compiled(json.loads(m.group(0)))
+
+    async def _with_retry(self, text, model, thinking, attempts=2):
+        last = None
+        for _ in range(attempts):
+            try:
+                return await self._call_llm(text, model, thinking)
+            except Exception as e:  # noqa: BLE001
+                last = e
+                log.warning("compile attempt failed (%s): %s", model, e)
+        raise CompileError(str(last))
+
+    async def _race(self, text: str) -> dict:
+        """Accurate model if it answers within ACCURATE_WAIT, else the fast one."""
+        acc = asyncio.ensure_future(self._with_retry(text, *ACCURATE))
+        fast = asyncio.ensure_future(self._with_retry(text, *FAST))
+
+        def store_accurate(t):
+            if not t.cancelled() and t.exception() is None:
+                self._cache[text] = t.result()  # later nights get the accurate version
+                self._save()
+
+        acc.add_done_callback(store_accurate)
+        fast.add_done_callback(lambda t: t.cancelled() or t.exception())
+        try:
+            return await asyncio.wait_for(asyncio.shield(acc), ACCURATE_WAIT)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            result = await fast
+            log.info("using fast compile for: %.60s", text)
+            self._cache.setdefault(text, result)
+            return result
+        except Exception:  # noqa: BLE001
+            return await acc
 
     async def compile_text(self, text: str) -> dict:
         if text in self._cache:
@@ -232,18 +284,9 @@ class RuleCompiler:
         fut = asyncio.get_running_loop().create_future()
         self._inflight[text] = fut
         try:
-            last = None
-            for _ in range(2):
-                try:
-                    result = await self._call_llm(text)
-                    self._cache[text] = result
-                    self._save()
-                    fut.set_result(result)
-                    return result
-                except Exception as e:  # noqa: BLE001
-                    last = e
-                    log.warning("compile attempt failed: %s", e)
-            raise CompileError(str(last))
+            result = await self._race(text)
+            fut.set_result(result)
+            return result
         except Exception as e:
             if not fut.done():
                 fut.set_exception(e)
