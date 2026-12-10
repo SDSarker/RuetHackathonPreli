@@ -142,4 +142,9 @@ Open-source libraries used:
 
 ## Team
 
-_TBD_
+**BUET_Namnai**
+
+- Soumya Deep Sarkar
+- Farhan Labib
+- Rafid Mostafiz
+- Rafsan Jani Bin Islam
