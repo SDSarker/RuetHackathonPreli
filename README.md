@@ -70,6 +70,27 @@ python -m tests.replay BYTECITY_AIHackathon_RUET_CSEFEST_2K27/problem_set/Night_
 python -m tests.compile_check            # live LLM compile accuracy + latency (needs GEMINI_API_KEY)
 ```
 
+### Load test
+
+`tests/load.py` plays many synthetic nights at once, delivered like the grader does (out-of-order
+waves, duplicates, lost seqs with late copies, invalid and changed payloads, rushes of 30 money-out
+events). Every answer is checked against a calm in-process replay and against an independent
+re-computation of the ledger (§10), and must come back within 8 s. `pytest` runs a 2-night version
+(`tests/test_load_smoke.py`).
+
+```bash
+python -m tests.load                                   # in-process, 12 nights
+python -m tests.load --url http://127.0.0.1:8000 --nights 4
+python -m tests.load --url https://<your-url> --nights 4 --cold
+python -m tests.load --slow-compile 6.5                # a lost seq before a slow RULES_UPDATE
+python -m tests.load --soak 5                          # 5 minutes of rounds: memory and latency drift
+python -m tests.load --compile 8                       # 8 nights with new rule texts (calls the LLM)
+python -m tests.load --report load.json                # JSON report
+```
+
+Over HTTP on one machine, keep `--nights` around 4: the run prints an HTTP `/health` baseline, and if
+that is already slow the delay is the host, not the engine.
+
 ## AI Tools Used
 
 - **Claude Code** (Anthropic, Claude Opus 5.5): used as an AI coding assistant for implementation, tests and documentation. All team members have reviewed and can explain the submitted code.
