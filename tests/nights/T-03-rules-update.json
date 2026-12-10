@@ -1,0 +1,402 @@
+{
+ "night": "T-03-rules-update",
+ "path": "main",
+ "waves": [],
+ "saved_reference": null,
+ "saved_if_answered": null,
+ "night_taka": null,
+ "deliveries": [
+  {
+   "event": {
+    "session_id": "S-T03",
+    "seq": 1,
+    "received_at": "2026-12-10T22:00:00+06:00",
+    "ts": "2026-12-10T22:00:00+06:00",
+    "type": "SESSION_START",
+    "config": {
+     "night_start": "2026-12-10T22:00:00+06:00",
+     "night_end": "2026-12-11T04:00:00+06:00",
+     "hold_capacity_per_hour": 5,
+     "gap_timeout_ms": 1500,
+     "accounts": [
+      {
+       "account_id": "A-401",
+       "customer_id": "C-401",
+       "balance": 80000
+      },
+      {
+       "account_id": "A-402",
+       "customer_id": "C-402",
+       "balance": 80000
+      },
+      {
+       "account_id": "A-403",
+       "customer_id": "C-403",
+       "balance": 80000
+      }
+     ],
+     "rules": {
+      "version": "F-1",
+      "default": {
+       "decision": "APPROVE",
+       "reason": "NONE"
+      },
+      "rules": [
+       {
+        "id": "M-1",
+        "priority": 5,
+        "enabled": true,
+        "text": "If the number of different accounts that sent transfers to the same payee account in the 15 minutes before this one, counting this one, is 3 or more, hold it for the analysts as mule activity and keep checking the rest."
+       },
+       {
+        "id": "D-1",
+        "priority": 1,
+        "enabled": false,
+        "text": "If the customer's SIM was swapped 60 minutes ago or less, decline it as an account takeover and don't check any further rules."
+       }
+      ]
+     }
+    }
+   },
+   "wave": "seq",
+   "status": 200,
+   "body": {
+    "decision": "ACK",
+    "reason_codes": [
+     "NONE"
+    ],
+    "matched_rules": [],
+    "actions": []
+   }
+  },
+  {
+   "event": {
+    "session_id": "S-T03",
+    "seq": 2,
+    "received_at": "2026-12-10T22:01:00+06:00",
+    "ts": "2026-12-10T22:01:00+06:00",
+    "type": "LOGIN",
+    "customer": {
+     "id": "C-401",
+     "segment": "SALARIED",
+     "age_band": "26-35",
+     "avg_monthly_out": 30000,
+     "home_geo": "Rajshahi",
+     "account_age_days": 900,
+     "last_active_days": 2
+    },
+    "device_id": "D-1",
+    "geo": "Dhaka",
+    "success": false
+   },
+   "wave": "seq",
+   "status": 200,
+   "body": {
+    "decision": "ACK",
+    "reason_codes": [
+     "NONE"
+    ],
+    "matched_rules": [],
+    "actions": []
+   }
+  },
+  {
+   "event": {
+    "session_id": "S-T03",
+    "seq": 3,
+    "received_at": "2026-12-10T22:05:00+06:00",
+    "ts": "2026-12-10T22:05:00+06:00",
+    "type": "TRANSFER",
+    "customer": {
+     "id": "C-401",
+     "segment": "SALARIED",
+     "age_band": "26-35",
+     "avg_monthly_out": 30000,
+     "home_geo": "Rajshahi",
+     "account_age_days": 900,
+     "last_active_days": 2
+    },
+    "account_id": "A-401",
+    "rail": "NPSB",
+    "device_id": "D-1",
+    "geo": "Dhaka",
+    "counterparty": {
+     "account_id": "X-M",
+     "bank": "Eastern Bank",
+     "name": "Payee",
+     "first_seen": null
+    },
+    "amount": 1000
+   },
+   "wave": "seq",
+   "status": 200,
+   "body": {
+    "decision": "APPROVE",
+    "reason_codes": [
+     "NONE"
+    ],
+    "matched_rules": [],
+    "actions": [],
+    "balance_after": 79000,
+    "facts": {
+     "f.senders_15m": 1
+    }
+   }
+  },
+  {
+   "event": {
+    "session_id": "S-T03",
+    "seq": 4,
+    "received_at": "2026-12-10T22:07:00+06:00",
+    "ts": "2026-12-10T22:07:00+06:00",
+    "type": "TRANSFER",
+    "customer": {
+     "id": "C-402",
+     "segment": "SALARIED",
+     "age_band": "26-35",
+     "avg_monthly_out": 30000,
+     "home_geo": "Rajshahi",
+     "account_age_days": 900,
+     "last_active_days": 2
+    },
+    "account_id": "A-402",
+    "rail": "NPSB",
+    "device_id": "D-1",
+    "geo": "Dhaka",
+    "counterparty": {
+     "account_id": "X-M",
+     "bank": "Eastern Bank",
+     "name": "Payee",
+     "first_seen": null
+    },
+    "amount": 1000
+   },
+   "wave": "seq",
+   "status": 200,
+   "body": {
+    "decision": "APPROVE",
+    "reason_codes": [
+     "NONE"
+    ],
+    "matched_rules": [],
+    "actions": [],
+    "balance_after": 79000,
+    "facts": {
+     "f.senders_15m": 2
+    }
+   }
+  },
+  {
+   "event": {
+    "session_id": "S-T03",
+    "seq": 5,
+    "received_at": "2026-12-10T22:09:00+06:00",
+    "ts": "2026-12-10T22:09:00+06:00",
+    "type": "TRANSFER",
+    "customer": {
+     "id": "C-403",
+     "segment": "SALARIED",
+     "age_band": "26-35",
+     "avg_monthly_out": 30000,
+     "home_geo": "Rajshahi",
+     "account_age_days": 900,
+     "last_active_days": 2
+    },
+    "account_id": "A-403",
+    "rail": "NPSB",
+    "device_id": "D-1",
+    "geo": "Dhaka",
+    "counterparty": {
+     "account_id": "X-M",
+     "bank": "Eastern Bank",
+     "name": "Payee",
+     "first_seen": null
+    },
+    "amount": 1000
+   },
+   "wave": "seq",
+   "status": 200,
+   "body": {
+    "decision": "HOLD",
+    "reason_codes": [
+     "MULE_ACTIVITY"
+    ],
+    "matched_rules": [
+     "M-1"
+    ],
+    "actions": [],
+    "balance_after": 79000,
+    "facts": {
+     "f.senders_15m": 3
+    }
+   }
+  },
+  {
+   "event": {
+    "session_id": "S-T03",
+    "seq": 6,
+    "received_at": "2026-12-10T22:10:00+06:00",
+    "ts": "2026-12-10T22:10:00+06:00",
+    "type": "RULES_UPDATE",
+    "rules": {
+     "version": "F-2",
+     "default": {
+      "decision": "APPROVE",
+      "reason": "NONE"
+     },
+     "rules": [
+      {
+       "id": "A-1",
+       "priority": 10,
+       "enabled": true,
+       "text": "If the customer has failed to log in 1 or more times in the 30 minutes before this event, hold it for the analysts as an account takeover and keep checking the rest."
+      },
+      {
+       "id": "A-0",
+       "priority": 10,
+       "enabled": true,
+       "text": "If the amount is more than 5000 Taka, decline it with no fraud reason and keep checking the rest."
+      },
+      {
+       "id": "Z-9",
+       "priority": 30,
+       "enabled": true,
+       "text": "If the sum of the amounts of outgoing payments (transfers, MFS cash-outs, card payments or bill payments) from the same account in the 30 minutes before this one, including this one, is 2000 Taka or more, approve it with no fraud reason and don't check any further rules."
+      },
+      {
+       "id": "Q-1",
+       "priority": 40,
+       "enabled": true,
+       "text": "If the account's available balance is less than 100000, hold it for the analysts as card testing and keep checking the rest."
+      }
+     ]
+    }
+   },
+   "wave": "seq",
+   "status": 200,
+   "body": {
+    "decision": "ACK",
+    "reason_codes": [
+     "NONE"
+    ],
+    "matched_rules": [],
+    "actions": []
+   }
+  },
+  {
+   "event": {
+    "session_id": "S-T03",
+    "seq": 7,
+    "received_at": "2026-12-10T22:20:00+06:00",
+    "ts": "2026-12-10T22:20:00+06:00",
+    "type": "TRANSFER",
+    "customer": {
+     "id": "C-401",
+     "segment": "SALARIED",
+     "age_band": "26-35",
+     "avg_monthly_out": 30000,
+     "home_geo": "Rajshahi",
+     "account_age_days": 900,
+     "last_active_days": 2
+    },
+    "account_id": "A-401",
+    "rail": "NPSB",
+    "device_id": "D-1",
+    "geo": "Dhaka",
+    "counterparty": {
+     "account_id": "X-1",
+     "bank": "Eastern Bank",
+     "name": "Payee",
+     "first_seen": "2026-12-01"
+    },
+    "amount": 6000
+   },
+   "wave": "seq",
+   "status": 200,
+   "body": {
+    "decision": "DECLINE",
+    "reason_codes": [
+     "ACCOUNT_TAKEOVER"
+    ],
+    "matched_rules": [
+     "A-0",
+     "A-1",
+     "Z-9"
+    ],
+    "actions": [],
+    "balance_after": 79000,
+    "facts": {
+     "f.failed_logins_30m": 1,
+     "f.out_sum_30m_inc": 7000,
+     "account.balance": 79000
+    }
+   }
+  },
+  {
+   "event": {
+    "session_id": "S-T03",
+    "seq": 8,
+    "received_at": "2026-12-10T22:45:00+06:00",
+    "ts": "2026-12-10T22:45:00+06:00",
+    "type": "TRANSFER",
+    "customer": {
+     "id": "C-402",
+     "segment": "SALARIED",
+     "age_band": "26-35",
+     "avg_monthly_out": 30000,
+     "home_geo": "Rajshahi",
+     "account_age_days": 900,
+     "last_active_days": 2
+    },
+    "account_id": "A-402",
+    "rail": "NPSB",
+    "device_id": "D-1",
+    "geo": "Dhaka",
+    "counterparty": {
+     "account_id": "X-2",
+     "bank": "Eastern Bank",
+     "name": "Payee",
+     "first_seen": null
+    },
+    "amount": 500
+   },
+   "wave": "seq",
+   "status": 200,
+   "body": {
+    "decision": "HOLD",
+    "reason_codes": [
+     "CARD_TESTING"
+    ],
+    "matched_rules": [
+     "Q-1"
+    ],
+    "actions": [],
+    "balance_after": 78500,
+    "facts": {
+     "f.failed_logins_30m": 0,
+     "f.out_sum_30m_inc": 500,
+     "account.balance": 79000
+    }
+   }
+  },
+  {
+   "event": {
+    "session_id": "S-T03",
+    "seq": 9,
+    "received_at": "2026-12-10T23:00:00+06:00",
+    "ts": "2026-12-10T23:00:00+06:00",
+    "type": "SESSION_END"
+   },
+   "wave": "seq",
+   "status": 200,
+   "body": {
+    "decision": "ACK",
+    "reason_codes": [
+     "NONE"
+    ],
+    "matched_rules": [],
+    "actions": []
+   }
+  }
+ ]
+}
