@@ -115,6 +115,9 @@ def _check_rule(r):
     if not isinstance(r, dict):
         raise CompileError("not an object")
     _check_cond(r.get("when"))
+    from .nlparse.validate import check_cond as _strict
+    if not _strict(r.get("when")):     # value types per operator, one form per condition
+        raise CompileError("malformed condition")
     if r.get("decision") not in DECISIONS or r.get("reason") not in REASONS:
         raise CompileError("bad outcome")
     if type(r.get("freeze", False)) is not bool or type(r.get("stop")) is not bool:

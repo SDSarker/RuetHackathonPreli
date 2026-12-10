@@ -221,13 +221,17 @@ def _project(v, kind):
     return v
 
 
+_KNOWN_TOP = set(ENVELOPE) | {n for fs in TYPE_FIELDS.values() for n, _ in fs} | \
+    {n for fs in OPTIONAL_STR.values() for n in fs}
+
+
 def payload_key(body: dict) -> str:
     """Identity of an event's payload: the fields this document defines, minus received_at."""
     import json
     typ = body.get("type")
-    keys = ["session_id", "seq", "type", "ts"]
-    keys += [n for n, _ in TYPE_FIELDS.get(typ, [])]
-    keys += OPTIONAL_STR.get(typ, [])
-    kinds = dict(TYPE_FIELDS.get(typ, []))
+    # every field this document defines for any event type (a documented field on another
+    # type, like a LOGIN's amount, still reaches history and features); unknown ones ignored
+    keys = ["session_id", "seq", "type", "ts"] + sorted(_KNOWN_TOP - set(ENVELOPE))
+    kinds = {n: k for fs in TYPE_FIELDS.values() for n, k in fs}
     proj = {k: _project(body.get(k), kinds.get(k)) for k in keys}
     return json.dumps(proj, sort_keys=True, ensure_ascii=False, separators=(",", ":"))

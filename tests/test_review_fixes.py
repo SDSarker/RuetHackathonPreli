@@ -173,3 +173,28 @@ def test_parser_not_scope_and_specific_fields():
     assert P('If the bank of the beneficiary is "X"' + tail)["when"]["fact"] == "event.beneficiary.bank"
     r = P("If the same card had 2 or more failed logins in the 30 minutes before this one" + tail)
     assert not r["when"]["fact"].startswith("f.")
+
+
+async def test_changed_documented_field_on_other_type_is_a_mismatch():
+    # a LOGIN's amount is read by f.cust_amt_60m, so changing it is a different payload
+    async with _client() as c:
+        assert (await c.post("/decide", json=_start("RV-AMT", _rs()))).status_code == 200
+        login = {"session_id": "RV-AMT", "seq": 2, "type": "LOGIN", "ts": ts(60), "received_at": ts(60),
+                 "customer": CUST, "device_id": "D-1", "geo": "Dhaka", "success": True, "amount": 100}
+        assert (await c.post("/decide", json=login)).status_code == 200
+        assert (await c.post("/decide", json=dict(login, amount=200))).status_code == 409
+        assert (await c.post("/decide", json=dict(login, unknown_extra=1))).status_code == 200
+
+
+def test_malformed_llm_rules_are_rejected():
+    import pytest
+    base = {"decision": "DECLINE", "reason": "MULE_ACTIVITY", "freeze": False, "stop": True}
+    bad = [{"fact": "event.amount", "op": "gte", "value": "10000"},
+           {"fact": "event.memo", "op": "contains_any", "value": "invest"},
+           {"fact": "event.rail", "op": "in", "value": "NPSB"},
+           {"all": [], "fact": "event.amount", "op": "gt", "value": 1}]
+    for when in bad:
+        with pytest.raises(compiler.CompileError):
+            compiler._check_rule(dict(base, when=when))
+    # a deliberate type mismatch on eq stays valid
+    compiler._check_rule(dict(base, when={"fact": "event.amount", "op": "eq", "value": "7000"}))
