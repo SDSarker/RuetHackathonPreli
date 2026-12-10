@@ -7,6 +7,8 @@ from .compiler import BUDGET_S, CompileError, CompiledRuleset, compile_ruleset
 from .features import MISSING, FactContext, KNOWN_FACTS, EVENT_FIELDS, eval_cond, facts_read, DHAKA
 from .validation import MONEY_IN, MONEY_OUT, parse_ts
 
+# a request waiting in line is answered within this many seconds of arriving (limit: 8 s)
+WAIT_BUDGET_S = 6.5
 log = logging.getLogger("nightwatch")
 
 ACK = {"decision": "ACK", "reason_codes": ["NONE"], "matched_rules": [], "actions": []}
@@ -48,7 +50,7 @@ class Session:
         self.responses = {}      # seq -> (status, body, key)
         self.arrived = asyncio.Event()
         self.pump_task = None
-        self.skip = set()        # missing seqs already given up, ahead of next_seq
+        self.arrival = {}        # seq -> time.monotonic() it was put in pending
         self.compiles = {}       # seq -> task compiling that event's ruleset, started on arrival
         self.last_seen = time.monotonic()
         self.forget_scheduled = False
@@ -67,7 +69,7 @@ class Session:
             if k != key:
                 return 409, {"error": "PAYLOAD_MISMATCH"}
             return await asyncio.shield(fut)
-        if seq < self.next_seq or seq in self.skip:
+        if seq < self.next_seq:
             return 409, {"error": "STALE_SEQ"}
         if ev["type"] in ("SESSION_START", "RULES_UPDATE"):
             # Compile now, not when the event's turn comes: a gap wait before it (up to
@@ -77,6 +79,7 @@ class Session:
                 compile_ruleset(rules, deadline=time.monotonic() + BUDGET_S))
         fut = asyncio.get_running_loop().create_future()
         self.pending[seq] = (ev, key, fut)
+        self.arrival[seq] = time.monotonic()
         self.arrived.set()
         if self.pump_task is None or self.pump_task.done():
             self.pump_task = asyncio.create_task(self._pump())
@@ -94,31 +97,25 @@ class Session:
                     st, body = 200, dict(ACK)
                 self.responses[seq] = (st, body, key)
                 del self.pending[seq]
+                self.arrival.pop(seq, None)
                 self.next_seq = seq + 1
                 if not fut.done():
                     fut.set_result((st, body))
                 continue
             if not self.pending:
                 return
-            if seq in self.skip:            # given up together with an earlier gap
-                self.skip.discard(seq)
-                self.next_seq = seq + 1
-                continue
-            # gap: wait for the missing seq, at most gap_timeout. Every other gap already
-            # known now (a hole below a waiting event) has waited just as long when this
-            # wait runs out, so all of them are given up together: waits don't add up.
-            holes = {q for q in range(seq + 1, max(self.pending)) if q not in self.pending}
+            # gap: wait for the missing seq, at most gap_timeout; but never so long that the
+            # oldest request still waiting would miss the 8 s limit: each gap waits its own
+            # gap_timeout, and many gaps in a row stop adding up once that budget is spent.
+            oldest = min(self.arrival.get(q, time.monotonic()) for q in self.pending)
+            budget = oldest + WAIT_BUDGET_S - time.monotonic()
             try:
-                await asyncio.wait_for(self._wait_for(seq), timeout=self.gap_s)
+                await asyncio.wait_for(self._wait_for(seq), timeout=max(0.0, min(self.gap_s, budget)))
             except asyncio.TimeoutError:
                 if self.next_seq == seq and seq not in self.pending and self.pending:
                     lo = min(self.pending)
                     log.info("%s: giving up seq %s..%s", self.sid, seq, lo - 1)
                     self.next_seq = lo
-                    gone = {q for q in holes if q > lo and q not in self.pending}
-                    if gone:
-                        log.info("%s: giving up seqs %s too", self.sid, sorted(gone))
-                        self.skip |= gone
 
     async def _wait_for(self, seq):
         while seq not in self.pending:
