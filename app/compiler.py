@@ -242,14 +242,15 @@ class RuleCompiler:
             raise CompileError("no json")
         return check_compiled(json.loads(m.group(0)))
 
-    async def _with_retry(self, text, model, thinking, attempts=2):
+    async def _with_retry(self, text, model, thinking, attempts=3):
         last = None
-        for _ in range(attempts):
+        for i in range(attempts):
             try:
-                return await self._call_llm(text, model, thinking)
+                return await asyncio.wait_for(self._call_llm(text, model, thinking), 12)
             except Exception as e:  # noqa: BLE001
                 last = e
                 log.warning("compile attempt failed (%s): %s", model, e)
+                await asyncio.sleep(0.3 * (i + 1))
         raise CompileError(str(last))
 
     async def _race(self, text: str) -> dict:
