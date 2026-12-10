@@ -23,7 +23,7 @@ Other choices where the documents leave room:
 
 - **Gap timeout.** Each missing seq is waited for `gap_timeout_ms` from when the night reaches it. Many lost seqs in a row would add up, so once the oldest waiting request has waited 6.5 s the remaining gaps are given up at once: every answer stays within the 8 s limit.
 - **A rule that cannot be compiled.** Gemini compiles each rule; if it fails or is slow, a deterministic parser of the desk's conventions (Rule Language 1.7, `backend/nlparse/`) takes over, in a separate process so it never delays other requests. If a rule still cannot be compiled, the others in the ruleset are kept (the expected answer is always the ACK and later answers are graded against the new rules); only if none compiles is the answer `422 COMPILATION_FAILED`.
-- **Undefined facts.** A phrase that matches no keyword exactly (other window, other key, or "not counting this one" for a feature that counts it) reads a missing fact, also when Gemini picked a near-miss keyword.
+- **Undefined facts.** A phrase that matches no keyword exactly (other window, other key, or "not counting this one" for a feature that counts it) reads a missing fact. When the text explicitly says "not counting this one" and Gemini picked a feature that counts the current event, that leaf reads a missing fact too. Gemini output is also checked strictly (value types per operator, one form per condition) and retried or replaced by the parser if malformed.
 - **Ended nights** are kept in memory for 6 hours after `SESSION_END`, so late duplicates still get their stored answer.
 
 ## Live Deployment
@@ -97,6 +97,12 @@ python -m tests.replay tests/nights/T-02-ordering.json https://<your-url>
 
 A Postman collection built from every night file, with a test on each graded field, is in
 `postman/NightWatch.postman_collection.json` (rebuild with `python tests/make_postman.py`).
+
+### Regression tests from code review
+
+`tests/test_review_fixes.py` holds one test per bug found while reviewing the service (each failed before its fix): unknown nested fields vs PAYLOAD_MISMATCH, a changed documented field (a LOGIN's amount) as a mismatch, many lost seqs within the 8 s limit, NaN/Infinity as MALFORMED_JSON, the compile budget with a slow LLM, malformed LLM rules, and parser fallback cases (undefined features, "not counting this one", account vs customer vs card keys, scope of "it is not the case that", device and beneficiary fields).
+
+Branches merged into `main` are kept as tags: `archive/rjb`, `archive/Rafid`, `archive/labib`, `archive/soumya`.
 
 ### Load test
 
