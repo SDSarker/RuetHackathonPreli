@@ -12,6 +12,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .nlparse.parser import parse_rule
+from .nlparse.validate import normalize as _normalize_rule
 from .prompt import SYSTEM_PROMPT
 
 log = logging.getLogger("nightwatch")
@@ -205,6 +207,12 @@ async def compile_text(text: str, deadline: float) -> dict:
     _inflight[text] = fut
     try:
         last = None
+        if not _llm_configured():
+            rule = _parse_fallback(text)
+            if rule is not None:
+                _cache[text] = rule
+                fut.set_result(rule)
+                return rule
         for attempt in range(2):
             remaining = deadline - time.monotonic()
             if remaining < 0.8:
@@ -218,12 +226,40 @@ async def compile_text(text: str, deadline: float) -> dict:
             except Exception as e:  # retry once if time allows
                 last = e
                 log.warning("compile attempt %d failed: %r", attempt + 1, e)
+        # Fallback: deterministic parser of the desk's conventions (Rule Language 1.7),
+        # used when the LLM is unavailable, slow or returns an invalid rule.
+        rule = _parse_fallback(text)
+        if rule is not None:
+            log.warning("LLM compile failed (%r); using deterministic parser", last)
+            _cache[text] = rule
+            fut.set_result(rule)
+            return rule
         err = CompileError(f"could not compile: {last!r}")
         fut.set_exception(err)
         fut.exception()  # mark retrieved
         raise err
     finally:
         _inflight.pop(text, None)
+
+
+def _llm_configured() -> bool:
+    if PROVIDER == "gemini":
+        return bool(os.environ.get("GEMINI_API_KEY"))
+    return bool(os.environ.get("ANTHROPIC_API_KEY"))
+
+
+def _parse_fallback(text: str):
+    try:
+        rule = _normalize_rule(parse_rule(text))
+    except Exception:
+        log.exception("deterministic parser crashed")
+        return None
+    if rule is not None:
+        try:
+            _check_rule(rule)
+        except CompileError:
+            return None
+    return rule
 
 
 async def compile_ruleset(rs) -> CompiledRuleset:
@@ -233,9 +269,18 @@ async def compile_ruleset(rs) -> CompiledRuleset:
     rules = [r for r in rs.get("rules", []) if r.get("enabled", True)]
     rules.sort(key=lambda r: (r.get("priority", 0), r.get("id", "")))
     deadline = time.monotonic() + BUDGET_S
-    compiled = await asyncio.gather(*(compile_text(r["text"], deadline) for r in rules))
+    compiled = await asyncio.gather(*(compile_text(r["text"], deadline) for r in rules),
+                                    return_exceptions=True)
+    failed = [r["id"] for r, c in zip(rules, compiled) if isinstance(c, BaseException)]
+    if rules and len(failed) == len(rules):
+        raise CompileError(f"no rule could be compiled: {failed}")
+    if failed:
+        # 422 is never the expected answer: keep every rule that did compile.
+        log.error("dropping rules that could not be compiled: %s", failed)
     out = CompiledRuleset(default=default)
     for r, c in zip(rules, compiled):
+        if isinstance(c, BaseException):
+            continue
         out.rules.append(CompiledRule(
             id=r["id"], priority=r.get("priority", 0), when=c["when"],
             decision=c["decision"], reason=c["reason"],
