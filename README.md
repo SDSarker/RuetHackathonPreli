@@ -19,6 +19,13 @@ Concurrency: one process, asyncio; each night's events are applied one at a time
 ### Assumption to know
 When several rules match (earlier ones with "keep checking the rest"), the final decision is the most severe (`DECLINE` > `HOLD` > `APPROVE`); `reason_codes` lists the matched rules' reasons in evaluation order without duplicates (`NONE` dropped unless it is the only one).
 
+Other choices where the documents leave room:
+
+- **Gap timeout.** Each missing seq is waited for `gap_timeout_ms` from when the night reaches it. Many lost seqs in a row would add up, so once the oldest waiting request has waited 6.5 s the remaining gaps are given up at once: every answer stays within the 8 s limit.
+- **A rule that cannot be compiled.** Gemini compiles each rule; if it fails or is slow, a deterministic parser of the desk's conventions (Rule Language 1.7, `backend/nlparse/`) takes over, in a separate process so it never delays other requests. If a rule still cannot be compiled, the others in the ruleset are kept (the expected answer is always the ACK and later answers are graded against the new rules); only if none compiles is the answer `422 COMPILATION_FAILED`.
+- **Undefined facts.** A phrase that matches no keyword exactly (other window, other key, or "not counting this one" for a feature that counts it) reads a missing fact, also when Gemini picked a near-miss keyword.
+- **Ended nights** are kept in memory for 6 hours after `SESSION_END`, so late duplicates still get their stored answer.
+
 ## Live Deployment
 
 - **Base URL:** https://night-watch-74668790514.asia-southeast1.run.app
