@@ -1,0 +1,7 @@
+.venv
+.git
+.env
+__pycache__
+*.pyc
+BYTECITY_AIHackathon_RUET_CSEFEST_2K27*
+tests
