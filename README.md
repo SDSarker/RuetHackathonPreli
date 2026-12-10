@@ -21,7 +21,7 @@ When several rules match (earlier ones with "keep checking the rest"), the final
 
 ## Live Deployment
 
-- **Base URL:** _TBD_
+- **Base URL:** https://night-watch-74668790514.asia-southeast1.run.app
 - **Health check:** `GET /health` → `200 {"status": "ok"}`
 
 ## Tech Stack
@@ -30,7 +30,7 @@ When several rules match (earlier ones with "keep checking the rest"), the final
 - **Framework:** FastAPI + Uvicorn
 - **Database:** none (in-memory state per night)
 - **Rule compiler:** Gemini API (`gemini-3.5-flash`, REST via HTTPX); Claude API optional
-- **Hosting:** Railway (`Procfile`, single worker)
+- **Hosting:** Google Cloud Run, `asia-southeast1` (`Dockerfile`; min = max = 1 instance, since state is in memory). A `Procfile` is also included for Railway.
 
 ### Environment variables
 
