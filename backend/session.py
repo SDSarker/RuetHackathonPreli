@@ -1,8 +1,9 @@
 """One night: ordering, ledger, decision pipeline (Problem Statement §6, §10)."""
 import asyncio
 import logging
+import time
 
-from .compiler import CompileError, CompiledRuleset, compile_ruleset
+from .compiler import BUDGET_S, CompileError, CompiledRuleset, compile_ruleset
 from .features import MISSING, FactContext, KNOWN_FACTS, EVENT_FIELDS, eval_cond, facts_read, DHAKA
 from .validation import MONEY_IN, MONEY_OUT, parse_ts
 
@@ -47,10 +48,14 @@ class Session:
         self.responses = {}      # seq -> (status, body, key)
         self.arrived = asyncio.Event()
         self.pump_task = None
+        self.compiles = {}       # seq -> task compiling that event's ruleset, started on arrival
+        self.last_seen = time.monotonic()
+        self.forget_scheduled = False
 
     # ------------------------------------------------------------------ ordering
     async def submit(self, ev: dict, key: str):
         seq = ev["seq"]
+        self.last_seen = time.monotonic()
         if seq in self.responses:
             st, body, k = self.responses[seq]
             if k != key:
@@ -63,6 +68,12 @@ class Session:
             return await asyncio.shield(fut)
         if seq < self.next_seq:
             return 409, {"error": "STALE_SEQ"}
+        if ev["type"] in ("SESSION_START", "RULES_UPDATE"):
+            # Compile now, not when the event's turn comes: a gap wait before it (up to
+            # gap_timeout) must not add to the compile time, or the answer misses 8 s.
+            rules = ev["config"]["rules"] if ev["type"] == "SESSION_START" else ev["rules"]
+            self.compiles[seq] = asyncio.create_task(
+                compile_ruleset(rules, deadline=time.monotonic() + BUDGET_S))
         fut = asyncio.get_running_loop().create_future()
         self.pending[seq] = (ev, key, fut)
         self.arrived.set()
@@ -108,8 +119,9 @@ class Session:
         ts = parse_ts(ev["ts"])
         if typ in ("SESSION_START", "RULES_UPDATE"):
             rules = ev["config"]["rules"] if typ == "SESSION_START" else ev["rules"]
+            task = self.compiles.pop(ev["seq"], None)
             try:
-                compiled = await compile_ruleset(rules)
+                compiled = await (task if task is not None else compile_ruleset(rules))
             except CompileError as e:
                 log.warning("%s seq %s: compilation failed: %s", self.sid, ev["seq"], e)
                 if typ == "SESSION_START":

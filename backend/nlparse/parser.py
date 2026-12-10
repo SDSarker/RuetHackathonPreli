@@ -171,7 +171,15 @@ def _find_comparator(s: str, ctx: _Ctx):
     m = re.search(r"\b(?:is equal to|equals|is exactly|is|are|was)\s+(?:the number\s+|the string\s+)?(" + VAL[1:-1] + r")(?=\s|$|[,.;])", s)
     if m:
         return "eq", _val(m.group(1), ctx), s[:m.start()] + " " + s[m.end():], ""
+    # a published enum value said as a plain word: "the segment is elderly", "the rail is RTGS"
+    m = re.search(r"\b(?:is equal to|equals|is exactly|is|are|was)\s+(" + ENUM_EQ + r")(?=\s|$|[,.;])", s)
+    if m:
+        return "eq", _val(m.group(1), ctx), s[:m.start()] + " " + s[m.end():], ""
     return None
+
+
+ENUM_EQ = (r"npsb|beftn|rtgs|internal|online|pos|fraud|legit|students?|salaried|business|elderly|"
+           r"general|expat[ _]famil(?:y|ies)|\d+-\d+|60\+")
 
 
 # ------------------------------------------------------------------ features
@@ -208,13 +216,20 @@ INC_RE = re.compile(r"(?:including|counting|plus|as well as|along with|together 
                     r"(?:this|the current) (?:one|event|payment|transfer|cash-out) (?:included|counted|too|as well|also)|"
                     r"also count(?:s|ing)? (?:this|the current)|this one also counts|"
                     r"the current (?:one|event|transfer|payment) (?:also )?counts")
+# "not counting this one" contains "counting this": it excludes the current event
+EXC_RE = re.compile(r"(?:not|without|before) (?:counting|including) (?:this|the current)|"
+                    r"excluding (?:this|the current)|"
+                    r"(?:this|the current) (?:one|event|payment|transfer) (?:does not|doesn't|is not|isn't) (?:count|counted|included)")
+MINS_SINCE_RE = re.compile(r"^\s*(?:have|has|had)?\s*(?:passed|gone by|elapsed)?\s*since\b")
 
 
 def _feature(subj: str, unit_txt: str):
     types = _types(subj)
     if not types:
         return None
-    if "ago" in unit_txt or re.search(r"minutes (?:since|ago|have passed|had passed|passed)|how (?:many minutes|long) ago|minutes after", subj):
+    if "ago" in unit_txt or re.search(r"minutes (?:since|ago|have passed|had passed|passed)|how (?:many minutes|long) ago|minutes after", subj) \
+            or (re.search(r"\bminutes?\b", unit_txt) and MINS_SINCE_RE.search(subj)):
+        # the last form: "more than 90 minutes have passed since ..." (the comparator took "minutes")
         kind = "mins_since"
     elif re.search(r"\bdifferent\b|\bdistinct\b|\bunique\b", subj):
         kind = "distinct"
@@ -238,7 +253,7 @@ def _feature(subj: str, unit_txt: str):
     big = bool(re.search(r"10000", subj))
     small = bool(re.search(r"\b100\b", subj))
     new_payee = bool(re.search(r"never paid|not paid before|new payees?|first[- ]time", subj))
-    inc = bool(INC_RE.search(subj))
+    inc = bool(INC_RE.search(subj)) and not EXC_RE.search(subj)
 
     def filt_name(spec):
         f = spec.filt
@@ -356,6 +371,11 @@ def _subject_fact(subj: str, unit_txt: str, op, value):
             return f
     if re.search(r"(?:the )?customer's (?:home|usual)|home (?:city|district|area)", s) and isinstance(value, bool):
         return "txn.geo_is_home"
+    # "whether this was made in the customer's usual city" is the boolean fact, whatever value
+    # type the desk compares it with ("is equal to the string "yes"" never matches, by design)
+    if re.search(r"(?:made|happened|done|took place) (?:in|from|at) (?:the customer's|their|his|her) "
+                 r"(?:home|usual)", s):
+        return "txn.geo_is_home"
     for pat, fact in FIELD_PATTERNS:
         if re.search(pat, s):
             if fact == "event.customer.home_geo" and isinstance(value, bool):
@@ -368,7 +388,10 @@ IMPLICIT = [
     # (pattern, fact, op, value)
     (r"(?:to )?a payee (?:they|the customer|this customer|he|she) (?:have|has) never paid(?: before)?|never paid (?:this|the) payee before|a new payee|a payee never paid before", "counterparty.is_new", "eq", True),
     (r"(?:to )?a payee (?:they|the customer|this customer) (?:have|has) paid before|a payee (?:they|the customer) already paid", "counterparty.is_new", "eq", False),
-    (r"payee (?:has been|was|is) confirmed (?:as )?(?:a )?fraud(?:ster)?|confirmed fraudster", "counterparty.confirmed_fraud", "eq", True),
+    (r"payee (?:has been|was|is) confirmed (?:as )?(?:a )?fraud(?:ster)?|confirmed fraudster|"
+     r"payee (?:that |whom )?(?:the )?(?:bank's )?analysts? (?:have|has|had) confirmed (?:as )?(?:an? )?fraud(?:ster)?|"
+     r"analysts? (?:have|has|had) confirmed (?:this|the) payee (?:as )?(?:an? )?fraud(?:ster)?",
+     "counterparty.confirmed_fraud", "eq", True),
     (r"(?:made|happens?|happened|done) (?:in|from) (?:the customer's|their|his|her) (?:home|usual) (?:city|district|area|place)", "txn.geo_is_home", "eq", True),
     (r"(?:made|happens?|happened|done) (?:outside|away from) (?:the customer's|their|his|her) (?:home|usual) (?:city|district|area|place)", "txn.geo_is_home", "eq", False),
 ]
@@ -442,11 +465,11 @@ def _parse(s: str, ctx: _Ctx, depth=0):
     if m:
         n = m.group(1)
         n = NUM_WORDS.get(n, int(n) if n and n.isdigit() else None)
-        parts = _split(m.group(2), ctx, depth, n)
+        parts = _semicolon_list(m.group(2), ctx, depth, n) or _split(m.group(2), ctx, depth, n)
         return {"all": parts} if parts else None
     m = re.match(r"^(?:any (?:one )?of (?:these|the following)(?: conditions)?(?: is true| holds)?|at least one of (?:these|the following)(?: is true| holds)?|one of (?:these|the following) (?:is true|holds))\s*:\s*(.*)$", s)
     if m:
-        parts = _split(m.group(1), ctx, depth, None)
+        parts = _semicolon_list(m.group(1), ctx, depth, None) or _split(m.group(1), ctx, depth, None)
         return {"any": parts} if parts else None
     m = re.match(r"^both\s+(.*)$", s)
     if m:
@@ -464,6 +487,22 @@ def _parse(s: str, ctx: _Ctx, depth=0):
         if parts and len(parts) >= 2:
             return {key: parts}
     return _leaf(s, ctx)
+
+
+def _semicolon_list(s: str, ctx: _Ctx, depth: int, n):
+    """A spoken list whose items are separated by ';' ("any one of these: A; B; or C").
+
+    Splitting on ';' first keeps the commas, 'and' and 'or' inside each item (lists of
+    payment kinds, "X or more") from being read as separators. None if it does not apply.
+    """
+    if ";" not in s:
+        return None
+    items = [re.sub(r"^(?:and|or)\s+", "", p.strip(" ,.:")) for p in s.split(";")]
+    items = [p for p in items if p]
+    if len(items) < 2 or (n is not None and len(items) != n):
+        return None
+    parts = [_parse(p, ctx, depth + 1) for p in items]
+    return None if any(p is None for p in parts) else parts
 
 
 def _split(s: str, ctx: _Ctx, depth: int, n, joiner=None):

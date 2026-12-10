@@ -262,13 +262,15 @@ def _parse_fallback(text: str):
     return rule
 
 
-async def compile_ruleset(rs) -> CompiledRuleset:
+async def compile_ruleset(rs, deadline: float | None = None) -> CompiledRuleset:
+    """deadline: time.monotonic() by which compiling must end (default: BUDGET_S from now)."""
     if not isinstance(rs, dict):
         raise CompileError("ruleset is not an object")
     default = rs.get("default") or {"decision": "APPROVE", "reason": "NONE"}
     rules = [r for r in rs.get("rules", []) if r.get("enabled", True)]
     rules.sort(key=lambda r: (r.get("priority", 0), r.get("id", "")))
-    deadline = time.monotonic() + BUDGET_S
+    if deadline is None:
+        deadline = time.monotonic() + BUDGET_S
     compiled = await asyncio.gather(*(compile_text(r["text"], deadline) for r in rules),
                                     return_exceptions=True)
     failed = [r["id"] for r, c in zip(rules, compiled) if isinstance(c, BaseException)]

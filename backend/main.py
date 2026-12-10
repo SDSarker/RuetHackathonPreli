@@ -3,8 +3,11 @@
 GET  /health  -> {"status": "ok"}
 POST /decide  -> one event in, one decision out (Problem Statement §5-§8)
 """
+import asyncio
 import json
 import logging
+import os
+import time
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -16,6 +19,24 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 
 app = FastAPI(title="Night Watch")
 SESSIONS: dict[str, Session] = {}
+# A finished night is kept this long, so duplicates and late copies still get their stored
+# answer; then it is freed. A night never ended is freed after IDLE_S without any event.
+SESSION_TTL_S = float(os.environ.get("NW_SESSION_TTL_S", "600"))
+IDLE_S = float(os.environ.get("NW_SESSION_IDLE_S", "3600"))
+_BG: set = set()   # background tasks are only weakly held by asyncio
+
+
+async def _forget(sid: str, sess: Session, after: float):
+    await asyncio.sleep(after)
+    if SESSIONS.get(sid) is sess:
+        del SESSIONS[sid]
+
+
+def _sweep_idle():
+    now = time.monotonic()
+    for sid, sess in list(SESSIONS.items()):
+        if now - sess.last_seen > IDLE_S and not sess.pending:
+            del SESSIONS[sid]
 
 
 def _err(status, code):
@@ -46,6 +67,7 @@ async def decide(request: Request):
     if sess is None:
         if typ != "SESSION_START":
             return _err(400, "UNKNOWN_SESSION")
+        _sweep_idle()
         sess = Session(sid, body)
         SESSIONS[sid] = sess
 
@@ -57,4 +79,9 @@ async def decide(request: Request):
         return _err(400, "UNKNOWN_ACCOUNT")
 
     status, resp = await sess.submit(body, payload_key(body))
+    if typ == "SESSION_END" and status == 200 and not sess.forget_scheduled:
+        sess.forget_scheduled = True
+        task = asyncio.create_task(_forget(sid, sess, SESSION_TTL_S))
+        _BG.add(task)
+        task.add_done_callback(_BG.discard)
     return JSONResponse(status_code=status, content=resp)

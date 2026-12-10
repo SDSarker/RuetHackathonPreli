@@ -486,9 +486,9 @@ async def slow_compile_scenario(delay_s):
     from backend.main import app
     orig = session.compile_ruleset
 
-    async def slow(rs):
+    async def slow(rs, **kw):
         await asyncio.sleep(delay_s)
-        return await orig(rs)
+        return await orig(rs, **kw)
 
     r1, r2 = rulesets(False)
     rng = random.Random(5)
