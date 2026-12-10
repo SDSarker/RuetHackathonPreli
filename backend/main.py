@@ -21,8 +21,8 @@ app = FastAPI(title="Night Watch")
 SESSIONS: dict[str, Session] = {}
 # A finished night is kept this long, so duplicates and late copies still get their stored
 # answer; then it is freed. A night never ended is freed after IDLE_S without any event.
-SESSION_TTL_S = float(os.environ.get("NW_SESSION_TTL_S", "600"))
-IDLE_S = float(os.environ.get("NW_SESSION_IDLE_S", "3600"))
+SESSION_TTL_S = float(os.environ.get("NW_SESSION_TTL_S", "21600"))
+IDLE_S = float(os.environ.get("NW_SESSION_IDLE_S", "21600"))
 _BG: set = set()   # background tasks are only weakly held by asyncio
 
 

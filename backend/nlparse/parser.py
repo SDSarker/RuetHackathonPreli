@@ -60,6 +60,7 @@ class _Ctx:
     def __init__(self, quotes):
         self.quotes = quotes
         self.lists: list = []
+        self.allow_unknown = False
 
 
 _BARE = r"(?:§q\d+§|-?\d+(?:-\d+)?\+?|true|false|null|npsb|beftn|rtgs|internal|online|pos|fraud|legit|student|salaried|business|elderly|general|expat_family|[a-z]+_[a-z_]+)"
@@ -304,7 +305,11 @@ def _feature(subj: str, unit_txt: str):
             if fld == "new_device_id" and "device" not in subj:
                 continue
         cands.append(name)
-    if len(cands) > 1:
+    if kind not in ("last", "mins_since"):
+        # "counting this one" or not is part of the definition: a feature with the other
+        # choice is a different, undefined feature (Rule Language 1.6, item 5)
+        cands = [c for c in cands if FEATURES[c].include_current == inc]
+    elif len(cands) > 1:
         narrowed = [c for c in cands if FEATURES[c].include_current == inc]
         if narrowed:
             cands = narrowed
@@ -437,9 +442,28 @@ def _leaf(s: str, ctx: _Ctx):
         return None
     op, value, subj, unit_txt = cmp_
     fact = _subject_fact(subj, unit_txt, op, value)
+    if fact is None and ctx.allow_unknown:
+        fact = _unknown_fact(subj)
     if fact is None:
         return None
     return {"fact": fact, "op": op, "value": value}
+
+
+_UNKNOWN_SUBJ = re.compile(r"^(?:the |this |its |their )?(?:(?:customer|account|payee|merchant|card|device)'s )?"
+                           r"([a-z][a-z ]{1,40}?)$")
+_STOP = re.compile(r"\b(?:and|or|not|if|when|than|both|either|case|it|is|are|was|were|has|have|had|made|"
+                   r"minutes?|times?|number|count|sum|total)\b|§")
+
+
+def _unknown_fact(subj: str):
+    """A plain noun phrase the keyword table does not define ("the customer's risk score")
+    reads a missing fact (Rule Language 1.6, item 5)."""
+    subj = re.sub(r"\s+", " ", subj).strip(" ,.;:")
+    subj = re.sub(r"\s+(?:is|are|was|were)$", "", subj)
+    m = _UNKNOWN_SUBJ.match(subj)
+    if not m or _STOP.search(m.group(1)) or len(m.group(1).split()) > 4:
+        return None
+    return "unknown." + m.group(1).strip().replace(" ", "_")
 
 
 # ------------------------------------------------------------------ grouping
@@ -594,6 +618,10 @@ def parse_rule(text: str) -> dict | None:
     cond = re.sub(r"^(?:it )?(?:when|if)\s+", "", cond)
     cond = cond.strip(" ,.;:")
     when = _parse(cond, ctx)
+    if when is None:
+        # second pass: let a plain subject the table does not define read a missing fact
+        ctx.allow_unknown = True
+        when = _parse(cond, ctx)
     if when is None:
         return None
     when = _flatten(when)

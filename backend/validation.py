@@ -204,6 +204,23 @@ def validate(body: dict):
             _invalid()
 
 
+def _project(v, kind):
+    """Keep only the defined fields of a nested block: unknown fields are ignored (§7.2),
+    so they must not make a duplicate look like a PAYLOAD_MISMATCH."""
+    if not isinstance(v, dict):
+        return v
+    if kind in BLOCKS:
+        names = [n for n, _ in BLOCKS[kind]] + (["first_seen"] if kind == "counterparty" else [])
+        return {n: v.get(n) for n in names}
+    if kind == "config":
+        out = {n: v.get(n) for n, _ in CONFIG_FIELDS}
+        if isinstance(out["accounts"], list):
+            out["accounts"] = [{n: a.get(n) for n in ("account_id", "customer_id", "balance")}
+                               if isinstance(a, dict) else a for a in out["accounts"]]
+        return out
+    return v
+
+
 def payload_key(body: dict) -> str:
     """Identity of an event's payload: the fields this document defines, minus received_at."""
     import json
@@ -211,5 +228,6 @@ def payload_key(body: dict) -> str:
     keys = ["session_id", "seq", "type", "ts"]
     keys += [n for n, _ in TYPE_FIELDS.get(typ, [])]
     keys += OPTIONAL_STR.get(typ, [])
-    proj = {k: body.get(k) for k in keys}
+    kinds = dict(TYPE_FIELDS.get(typ, []))
+    proj = {k: _project(body.get(k), kinds.get(k)) for k in keys}
     return json.dumps(proj, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
