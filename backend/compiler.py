@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -304,15 +305,18 @@ def _save_cache_later(text, rule):
 from .nlparse.parser import INC_RE as _INC_RE, EXC_RE as _EXC_RE  # noqa: E402
 
 
-def _says_current_counts(text: str) -> bool:
-    t = text.lower().replace("’", "'")
-    t = _EXC_RE.sub(" ", t)
-    return bool(_INC_RE.search(t))
+def _says_current_excluded(text: str) -> bool:
+    """Only an explicit "not counting this one" (outside quoted values), with no phrase
+    that includes the current event anywhere: wording we do not recognise changes nothing."""
+    t = re.sub(r'"[^"]*"|“[^”]*”', " ", text.lower().replace("’", "'"))
+    if not _EXC_RE.search(t):
+        return False
+    return not _INC_RE.search(_EXC_RE.sub(" ", t))
 
 
 def _semantic_fix(text: str, rule: dict) -> dict:
     from .features import FEATURES
-    if _says_current_counts(text):
+    if not _says_current_excluded(text):
         return rule
 
     def fix(c):

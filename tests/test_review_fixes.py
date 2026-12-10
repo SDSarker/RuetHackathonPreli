@@ -143,3 +143,15 @@ async def test_compile_budget_holds_when_llm_uses_it_all(monkeypatch):
     t0 = time.monotonic()
     rule = await compiler._compile_uncached(text, time.monotonic() + compiler.BUDGET_S)
     assert rule is not None and time.monotonic() - t0 < compiler.BUDGET_S + 0.3
+
+
+def test_semantic_guard_leaves_unrecognised_inclusion_wording_alone():
+    rule = {"when": {"fact": "f.out_sum_30m_inc", "op": "gte", "value": 10000}, "decision": "DECLINE",
+            "reason": "MULE_ACTIVITY", "freeze": False, "stop": True}
+    text = ("If the total of the outgoing payments (transfers, MFS cash-outs, card payments or bill payments) "
+            "from the same account in the 30 minutes before this payment, with this payment added to that sum, "
+            "is at least 10000 Taka, decline it as mule activity and don't check any further rules.")
+    assert compiler._semantic_fix(text, rule) == rule
+    # mixed inclusion/exclusion: the guard does not guess
+    mixed = text + ' Also "not counting this one" in a memo.'
+    assert compiler._semantic_fix(mixed, rule) == rule
